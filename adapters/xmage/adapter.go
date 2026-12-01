@@ -171,6 +171,21 @@ type server struct {
 	mu       sync.Mutex
 	bridgeOK bool
 	online   bool // 大厅机器人现在登着
+	nameMax  int  // 这台的用户名上限，0＝还不知道（按默认 14 取名，被拒后记下服务器说的数）
+}
+
+// connectGuest：用临时名字登录这台；名字太长被拒时记下上限、换短名重试。返回实际用的名字。
+func (s *server) connectGuest(display string, connect func(user string) error) (string, error) {
+	s.mu.Lock()
+	limit := s.nameMax
+	s.mu.Unlock()
+	user, learned, err := connectGuest(display, limit, connect)
+	if learned != limit {
+		s.mu.Lock()
+		s.nameMax = learned
+		s.mu.Unlock()
+	}
+	return user, err
 }
 
 func (s *server) setOnline(v bool) {
@@ -371,7 +386,10 @@ func (a *Adapter) probeAnonymous(ctx context.Context, s *server) {
 	name := s.cfg.ID + ".probe"
 	pctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	_, err := s.drv.Call(pctx, "connect", map[string]any{"s": name, "host": s.host, "port": s.port, "user": xmageUser("tablenet")})
+	_, err := s.connectGuest("tablenet", func(user string) error {
+		_, err := s.drv.Call(pctx, "connect", map[string]any{"s": name, "host": s.host, "port": s.port, "user": user})
+		return err
+	})
 	_, _ = s.drv.Call(pctx, "disconnect", map[string]any{"s": name})
 	if isAuthError(err) {
 		s.noBridge()

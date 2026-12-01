@@ -283,8 +283,8 @@ func (h *Hub) buildRoom(b roomOpenBody) (*room, string) {
 	if b.Seats.Total != nil {
 		r.seatsTotal = *b.Seats.Total
 	}
-	if r.seatsTotal < 2 || r.seatsTotal > 16 {
-		return nil, "座位数要在 2–16 之间"
+	if r.seatsTotal < 2 || r.seatsTotal > 32 {
+		return nil, "座位数要在 2–32 之间"
 	}
 	if b.Seats.Taken != nil {
 		r.seatsTaken = clamp(*b.Seats.Taken, 0, r.seatsTotal)

@@ -48,7 +48,13 @@ func Probe(ctx context.Context, cfg Config, out io.Writer) error {
 		// 先不带密码试一次：看这台要不要注册（被拒的原文里会说）。
 		anon := sc.ID + ".probe-anon"
 		cctx, cancel = context.WithTimeout(ctx, 45*time.Second)
-		_, aerr := drv.Call(cctx, "connect", map[string]any{"s": anon, "host": host, "port": port, "user": xmageUser("tablenet")})
+		_, nameMax, aerr := connectGuest("tablenet", 0, func(user string) error {
+			_, err := drv.Call(cctx, "connect", map[string]any{"s": anon, "host": host, "port": port, "user": user})
+			return err
+		})
+		if nameMax > 0 {
+			fmt.Fprintf(out, "  这台的用户名最长 %d 位（XMage 默认 14）\n", nameMax)
+		}
 		_, _ = drv.Call(cctx, "disconnect", map[string]any{"s": anon})
 		cancel()
 		switch {

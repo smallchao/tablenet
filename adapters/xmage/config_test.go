@@ -34,3 +34,37 @@ func TestQueueServerAndAuthError(t *testing.T) {
 		t.Fatal("认不准「要注册」")
 	}
 }
+
+func TestGuestNameFitsServerLimit(t *testing.T) {
+	for _, limit := range []int{0, 3, 4, 6, 10, 14, 20} {
+		for _, display := range []string{"", "G-Frenzy", "一个很长的中文名字", "averyveryverylongname"} {
+			u := xmageUser(display, limit)
+			want := limit
+			if want <= 0 || want > defaultNameMax {
+				want = defaultNameMax
+			}
+			if len(u) < 3 || len(u) > want {
+				t.Fatalf("limit %d display %q → %q (len %d)", limit, display, u, len(u))
+			}
+			for _, r := range u {
+				if !((r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '_') {
+					t.Fatalf("bad char in %q", u)
+				}
+			}
+		}
+	}
+	if n, ok := nameLimitFrom(errors.New("连不上 XMage：User name may not be longer than 10 characters")); !ok || n != 10 {
+		t.Fatalf("nameLimitFrom = %d %v", n, ok)
+	}
+	tries := []string{}
+	user, limit, err := connectGuest("G-Frenzy", 0, func(u string) error {
+		tries = append(tries, u)
+		if len(u) > 10 {
+			return errors.New("User name may not be longer than 10 characters")
+		}
+		return nil
+	})
+	if err != nil || limit != 10 || len(user) > 10 || len(tries) > 2 {
+		t.Fatalf("connectGuest = %q %d %v tries %v", user, limit, err, tries)
+	}
+}

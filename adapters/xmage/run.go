@@ -5,9 +5,12 @@ package xmage
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -86,28 +89,70 @@ func (b *bridgeRun) reject(code, msg string) {
 	b.send(map[string]any{"type": "join_rejected", "code": code, "message": msg, "protocolVersion": arcaneProtocolVersion})
 }
 
-// xmageUser：XMage 的用户名只许小写字母、数字、下划线，3–14 位，而且整台服务器不能重名。
-// 取展示名里能用的字符，再接一段随机后缀。
-func xmageUser(display string) string {
+// defaultNameMax：XMage 官方默认的用户名上限（config.xml 的 maxUserNameLength）。私服可以改小，例如 10。
+const defaultNameMax = 14
+
+// xmageUser：XMage 的用户名只许小写字母、数字、下划线，长度有上限（默认 14，各服务器可改），而且整台服务器不能重名。
+// 取展示名里能用的字符，再接一段随机后缀；总长不超过 limit（≤0 当默认）。
+func xmageUser(display string, limit int) string {
+	if limit <= 0 || limit > defaultNameMax {
+		limit = defaultNameMax
+	}
+	if limit < 3 {
+		limit = 3
+	}
+	random := hex.EncodeToString(proto.RandomBytes(8))
+	if limit < 8 {
+		return random[:limit] // 太短放不下前缀，整个用随机串
+	}
+	suffixLen := 5
+	suffix := random[:suffixLen]
+	budget := limit - 1 - suffixLen // 前缀能占的位数（再留一位下划线）
 	keep := []rune{}
 	for _, r := range strings.ToLower(display) {
+		if len(keep) >= min(budget, 8) {
+			break
+		}
 		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '_' {
 			keep = append(keep, r)
-		}
-		if len(keep) == 8 {
-			break
 		}
 	}
 	prefix := string(keep)
 	if prefix == "" {
 		prefix = "tn"
 	}
-	suffix := strings.ToLower(strings.NewReplacer("-", "", "_", "").Replace(proto.B64(proto.RandomBytes(6))[4:]))
-	u := prefix + "_" + suffix
-	if len(u) > 14 {
-		u = u[:14]
+	return prefix + "_" + suffix
+}
+
+var nameLimitRe = regexp.MustCompile(`(?i)user ?name may not be longer than (\d+)`)
+
+// nameLimitFrom：XMage 拒绝过长用户名时原话是「User name may not be longer than N characters」，读出 N。
+func nameLimitFrom(err error) (int, bool) {
+	if err == nil {
+		return 0, false
 	}
-	return u
+	m := nameLimitRe.FindStringSubmatch(err.Error())
+	if m == nil {
+		return 0, false
+	}
+	n, e := strconv.Atoi(m[1])
+	if e != nil || n < 3 {
+		return 0, false
+	}
+	return n, true
+}
+
+// connectGuest：用不注册的临时名字登录。名字太长被拒时按服务器说的上限换个短名再试一次；
+// 返回实际登录用的名字和学到的上限（没学到就是传进来的 limit）。
+func connectGuest(display string, limit int, connect func(user string) error) (string, int, error) {
+	user := xmageUser(display, limit)
+	err := connect(user)
+	if n, ok := nameLimitFrom(err); ok {
+		limit = n
+		user = xmageUser(display, limit)
+		err = connect(user)
+	}
+	return user, limit, err
 }
 
 func (b *bridgeRun) call(ctx context.Context, op string, body map[string]any) (map[string]any, error) {
@@ -169,7 +214,11 @@ func (b *bridgeRun) run(ctx context.Context) error {
 		_, _ = drv.Call(dctx, "disconnect", map[string]any{"s": b.sess})
 	}()
 	srv := b.info.srv
-	if _, err := b.call(ctx, "connect", map[string]any{"host": srv.host, "port": srv.port, "user": xmageUser(b.name)}); err != nil {
+	user, err := srv.connectGuest(b.name, func(user string) error {
+		_, err := b.call(ctx, "connect", map[string]any{"host": srv.host, "port": srv.port, "user": user})
+		return err
+	})
+	if err != nil {
 		if isAuthError(err) {
 			// 这台服务器其实要注册：以后它的桌子只做交接（适配器不经手玩家的 XMage 密码）
 			srv.noBridge()
@@ -179,7 +228,7 @@ func (b *bridgeRun) run(ctx context.Context) error {
 		b.reject("host_unreachable", "连不上 "+srv.cfg.Name+"："+err.Error())
 		return err
 	}
-	if _, err := b.call(ctx, "join_table", map[string]any{"table": b.info.table.ID, "name": xmageUser(b.name),
+	if _, err := b.call(ctx, "join_table", map[string]any{"table": b.info.table.ID, "name": user,
 		"deck": b.deck, "password": b.info.password}); err != nil {
 		code := "deck_not_legal"
 		msg := err.Error()
